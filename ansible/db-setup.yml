@@ -1,0 +1,68 @@
+---
+- name: Configure MongoDB on Private Database Server
+  hosts: db
+  become: yes
+  tasks:
+    - name: Install prerequisite packages
+      apt:
+        name: [gnupg, curl, python3-pymongo]
+        state: present
+        update_cache: yes
+
+    - name: Add MongoDB 7.0 GPG key
+      shell: curl -fsSL https://www.mongodb.org/static/pgp/server-7.0.asc | gpg --dearmor -o /usr/share/keyrings/mongodb-server-7.0.gpg --yes
+
+    - name: Add MongoDB 7.0 repository (Jammy repo compatible with Ubuntu 24.04)
+      copy:
+        dest: /etc/apt/sources.list.d/mongodb-org-7.0.list
+        content: "deb [ arch=amd64,arm64 signed-by=/usr/share/keyrings/mongodb-server-7.0.gpg ] https://repo.mongodb.org/apt/ubuntu jammy/mongodb-org/7.0 multiverse\n"
+
+    - name: Install MongoDB
+      apt:
+        name: mongodb-org
+        state: present
+        update_cache: yes
+
+    - name: Bind MongoDB to all private interfaces (0.0.0.0)
+      replace:
+        path: /etc/mongod.conf
+        regexp: 'bindIp: 127\.0\.0\.1'
+        replace: 'bindIp: 0.0.0.0'
+
+    - name: Start and enable mongod service
+      systemd:
+        name: mongod
+        state: started
+        enabled: yes
+
+    - name: Wait for MongoDB port 27017 to listen
+      wait_for:
+        port: 27017
+        delay: 3
+        timeout: 30
+
+    - name: Create admin user in MongoDB
+      shell: |
+        mongosh admin --eval '
+          if (db.getUser("adminUser") == null) {
+            db.createUser({
+              user: "adminUser",
+              pwd: "StrongPassword123",
+              roles: [ { role: "root", db: "admin" } ]
+            });
+          }
+        '
+
+    - name: Enable authorization in mongod.conf
+      blockinfile:
+        path: /etc/mongod.conf
+        block: |
+          security:
+            authorization: enabled
+      notify: Restart mongod
+
+  handlers:
+    - name: Restart mongod
+      systemd:
+        name: mongod
+        state: restarted

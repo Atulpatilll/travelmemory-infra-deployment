@@ -1,0 +1,95 @@
+---
+- name: Deploy TravelMemory MERN Application on Public Web Server
+  hosts: web
+  become: yes
+  vars:
+    db_private_ip: "{{ hostvars[groups['db'][0]]['inventory_hostname'] }}"
+    web_public_ip: "{{ inventory_hostname }}"
+  tasks:
+    - name: Install curl, git, nginx, and build tools
+      apt:
+        name: [curl, git, nginx, build-essential]
+        state: present
+        update_cache: yes
+
+    - name: Add NodeSource Node.js 20.x repository
+      shell: curl -fsSL https://deb.nodesource.com/setup_20.x | bash -
+
+    - name: Install Node.js and npm
+      apt:
+        name: nodejs
+        state: present
+
+    - name: Install PM2 globally
+      npm:
+        name: pm2
+        global: yes
+
+    - name: Clone TravelMemory repository
+      git:
+        repo: https://github.com/UnpredictablePrashant/TravelMemory.git
+        dest: /opt/TravelMemory
+        version: main
+        force: yes
+
+    - name: Create backend .env file
+      copy:
+        dest: /opt/TravelMemory/backend/.env
+        content: |
+          PORT=3001
+          MONGO_URI=mongodb://adminUser:StrongPassword123@{{ db_private_ip }}:27017/travelmemory?authSource=admin
+          CORS_ORIGIN=http://{{ web_public_ip }}:3000,http://{{ web_public_ip }}
+          NODE_ENV=production
+
+    - name: Install backend npm dependencies
+      npm:
+        path: /opt/TravelMemory/backend
+
+    - name: Start backend with PM2
+      shell: |
+        pm2 delete travelmemory-backend || true
+        pm2 start /opt/TravelMemory/backend/index.js --name travelmemory-backend
+        pm2 save
+      args:
+        chdir: /opt/TravelMemory/backend
+
+    - name: Create frontend .env file
+      copy:
+        dest: /opt/TravelMemory/frontend/.env
+        content: |
+          REACT_APP_BACKEND_URL=http://{{ web_public_ip }}:3001
+
+    - name: Install frontend dependencies and build production bundle
+      shell: |
+        npm install --legacy-peer-deps
+        npm run build
+      args:
+        chdir: /opt/TravelMemory/frontend
+
+    - name: Configure Nginx to serve React build on port 80 and port 3000
+      copy:
+        dest: /etc/nginx/sites-available/travelmemory
+        content: |
+          server {
+              listen 80;
+              listen 3000;
+              server_name _;
+              root /opt/TravelMemory/frontend/build;
+              index index.html;
+              location / {
+                  try_files $uri /index.html;
+              }
+          }
+
+    - name: Enable TravelMemory Nginx site and disable default
+      shell: |
+        rm -f /etc/nginx/sites-enabled/default
+        ln -sf /etc/nginx/sites-available/travelmemory /etc/nginx/sites-enabled/travelmemory
+        nginx -t
+      notify: Reload Nginx
+
+  handlers:
+    - name: Reload Nginx
+      systemd:
+        name: nginx
+        state: reloaded
